@@ -152,6 +152,16 @@ results, and footage from an older page or category stays inactive until the
 requested view loads. Export page labels follow the displayed results. Refresh
 and retry perform reads only; they never repeat an upload or paid processing.
 
+## Workspace switching acceptance policy
+
+Selecting a workspace updates the URL and workspace context without waiting for
+another copy of the app route. Links and actions use the selected workspace while
+its data loads; old project rows are not kept active. Switching resets project,
+page, and Settings selection, closes mobile navigation, and preserves browser
+Back/Forward history. Delayed reads from a previous workspace cannot replace the
+current workspace's data. Keyboard focus moves to the current workspace content.
+The server continues to authenticate and authorize every workspace API request.
+
 ## Frontend dependency acceptance policy
 
 Dependency maintenance uses the committed lockfile and reviews upstream fixes.

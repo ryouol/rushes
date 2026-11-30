@@ -2078,6 +2078,119 @@ test("stopping waiting and active uploads preserves accepted files and frees the
   }
 });
 
+for (const mobile of [false, true]) {
+  test(`workspace selection stays current with delayed navigation and data (${mobile ? "mobile" : "desktop"})`, async ({
+    page,
+  }) => {
+    if (mobile) await page.setViewportSize({ width: 390, height: 844 });
+    await fixture(page);
+    await expect(page).toHaveURL(/\/app\?workspace=a$/);
+    await expect(
+      page.getByRole("heading", { name: "Project 0", exact: true }),
+    ).toBeVisible();
+    let releaseNavigation!: () => void, releaseProjects!: () => void;
+    const navigation = new Promise<void>((resolve) => {
+      releaseNavigation = resolve;
+    });
+    const projectRead = new Promise<void>((resolve) => {
+      releaseProjects = resolve;
+    });
+    await page.route(
+      (url) =>
+        url.pathname.startsWith("/app") &&
+        url.searchParams.get("workspace") === "b",
+      async (route) => {
+        await navigation;
+        await route.continue().catch(() => {});
+      },
+    );
+    await page.route("**/api/workspaces/b/projects?**", async (route) => {
+      await projectRead;
+      await route
+        .fulfill({
+          json: {
+            items: [
+              { ...projects[0], id: "b-project", name: "Workspace B project" },
+            ],
+            total: 1,
+          },
+        })
+        .catch(() => {});
+    });
+    try {
+      if (mobile)
+        await page.getByRole("button", { name: "Open navigation" }).click();
+      await page
+        .getByRole("combobox", { name: "Choose workspace", exact: true })
+        .selectOption("b");
+      // Changing a client-side workspace must not wait for another copy of the app route.
+      await expect(page).toHaveURL(/\/app\?workspace=b$/);
+      await expect(page.locator(".workspace-header-context")).toHaveText(
+        "Workspace b",
+      );
+      await expect(
+        page.getByRole("heading", { name: "Project 0", exact: true }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByText("Loading projects…", { exact: true }),
+      ).toBeVisible();
+      if (mobile) {
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await page.getByRole("button", { name: "Open navigation" }).click();
+      }
+      const settingsLink = page.getByRole("link", { name: "Settings & usage" });
+      await expect(settingsLink).toHaveAttribute(
+        "href",
+        "/app?workspace=b&view=settings",
+      );
+      await expect(
+        page.getByRole("combobox", { name: "Choose workspace", exact: true }),
+      ).toHaveValue("b");
+      releaseNavigation();
+      // The first destination chosen after a switch must belong to the new workspace.
+      await settingsLink.focus();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(/\/app\?workspace=b&view=settings$/);
+      await expect(
+        page.getByRole("heading", { name: "Storage", exact: true }),
+      ).toBeVisible();
+      await page.goBack();
+      await expect(page).toHaveURL(/\/app\?workspace=b$/);
+      await page.goBack();
+      await expect(page).toHaveURL(/\/app\?workspace=a$/);
+      releaseProjects();
+      await expect(
+        page.getByRole("heading", { name: "Project 0", exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: "Workspace B project", exact: true }),
+      ).toHaveCount(0);
+      await page.goForward();
+      await expect(page).toHaveURL(/\/app\?workspace=b$/);
+      await expect(
+        page.getByRole("heading", { name: "Workspace B project", exact: true }),
+      ).toBeVisible();
+      await expect(page.locator(".workspace-project-row")).toHaveAttribute(
+        "href",
+        "/app?workspace=b&project=b-project",
+      );
+      await expect(page.locator(".workspace-content")).toBeFocused();
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth,
+        ),
+      ).toBe(true);
+      if (mobile)
+        await page.screenshot({
+          path: test.info().outputPath("workspace-switch-mobile.png"),
+        });
+    } finally {
+      releaseNavigation();
+      releaseProjects();
+    }
+  });
+}
+
 test("switching workspaces discards delayed settings", async ({ page }) => {
   await fixture(page);
   let release!: () => void;

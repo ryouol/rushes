@@ -411,7 +411,13 @@ export function Rushes() {
           <select
             value={workspace?.id || ""}
             onChange={(event) => {
-              router.push(workspaceHref(event.target.value));
+              // Workspace data is client-loaded; do not wait for another app route payload.
+              window.history.pushState(
+                null,
+                "",
+                workspaceHref(event.target.value),
+              );
+              window.scrollTo(0, 0);
               setMobileOpen(false);
             }}
             aria-label="Choose workspace"
