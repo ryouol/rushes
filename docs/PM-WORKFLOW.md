@@ -162,6 +162,20 @@ Back/Forward history. Delayed reads from a previous workspace cannot replace the
 current workspace's data. Keyboard focus moves to the current workspace content.
 The server continues to authenticate and authorize every workspace API request.
 
+## Request deadline acceptance policy
+
+The browser's JSON API helper stops waiting after 30 seconds for reads and 60
+seconds for writes, including time spent reading the response body. A caller's
+earlier cancellation or deadline still takes effect. Completed requests clear
+their timers; navigation cancellation remains distinct from a timeout.
+
+Read timeouts expose the existing refresh/retry controls without treating missing
+data as an empty result. Write timeouts release pending controls, retain drafts,
+and explain that the server may still have completed the action. Users must check
+the current state before submitting again. The helper never retries a request,
+and stopping the browser's wait does not promise to cancel server work. Uploads
+and live job streams retain their separate transfer and lifecycle controls.
+
 ## Frontend dependency acceptance policy
 
 Dependency maintenance uses the committed lockfile and reviews upstream fixes.
