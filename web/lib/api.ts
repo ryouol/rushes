@@ -189,21 +189,49 @@ export async function api<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
-  const response = await fetch(`/api${path}`, {
-    ...options,
-    credentials: "same-origin",
-    headers: {
-      ...(options.body instanceof URLSearchParams
-        ? {}
-        : { "Content-Type": "application/json" }),
-      ...options.headers,
-    },
-  });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new ApiError(apiErrorMessage(body), response.status);
+  const read = ["GET", "HEAD"].includes(
+    (options.method ?? "GET").toUpperCase(),
+  );
+  const deadline = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, deadline.signal])
+    : deadline.signal;
+  const timer = setTimeout(
+    () => deadline.abort(new DOMException("Request timed out", "TimeoutError")),
+    read ? 30_000 : 60_000,
+  );
+  try {
+    const response = await fetch(`/api${path}`, {
+      ...options,
+      signal,
+      credentials: "same-origin",
+      headers: {
+        ...(options.body instanceof URLSearchParams
+          ? {}
+          : { "Content-Type": "application/json" }),
+        ...options.headers,
+      },
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      signal.throwIfAborted();
+      throw new ApiError(apiErrorMessage(body), response.status);
+    }
+    // Keep the deadline active until the body finishes, not just the headers.
+    return response.status === 204 ? (undefined as T) : await response.json();
+  } catch (error) {
+    if (signal.aborted && signal.reason?.name === "TimeoutError") {
+      throw new ApiError(
+        read
+          ? "Loading took too long. Please try again."
+          : "The request timed out. The server may still have completed this action. Check the current state before trying again.",
+        0,
+      );
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-  return response.status === 204 ? (undefined as T) : response.json();
 }
 
 export function elapsed(us: number) {

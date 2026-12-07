@@ -186,6 +186,202 @@ async function fixture(
   await page.goto("/app");
 }
 
+test("request deadlines release stalled library reads and allow a keyboard retry", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await fixture(page, [fixtureAsset("recovered")]);
+  // Avoid job notifications starting a second refresh during this controlled read.
+  await page.route("**/events?**", (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: ": waiting\n\n" }),
+  );
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  await page.route("**/projects/p0/assets?**", async (route) => {
+    reads++;
+    if (reads === 1) {
+      await gate;
+      await route
+        .fulfill({ json: { items: [fixtureAsset("late")], total: 1 } })
+        .catch(() => {});
+    } else await route.fallback();
+  });
+  try {
+    await page.locator(".workspace-project-row").first().click();
+    await expect.poll(() => reads).toBe(1);
+    await page.clock.fastForward(30_001);
+    const panel = page.getByRole("tabpanel");
+    await expect(panel.locator(".organization-unavailable")).toContainText(
+      "Loading took too long",
+    );
+    expect(reads).toBe(1);
+    const retry = panel.getByRole("button", { name: "Try again", exact: true });
+    await retry.focus();
+    await retry.press("Enter");
+    await expect(
+      page.getByRole("heading", { name: "Synthetic recovered", exact: true }),
+    ).toBeVisible();
+    expect(reads).toBe(2);
+    release();
+    await expect(
+      page.getByRole("heading", { name: "Synthetic late", exact: true }),
+    ).toHaveCount(0);
+    await expect(panel.locator(".organization-unavailable")).toHaveCount(0);
+  } finally {
+    release();
+  }
+});
+
+for (const status of [200, 503]) {
+  test(`request deadlines include stalled ${status} response bodies and keep Settings recoverable`, async ({
+    page,
+  }) => {
+    await page.clock.install();
+    // Model headers arriving successfully but JSON never finishing. Browser fetch
+    // rejects body reads on abort; this stream keeps that same transport contract.
+    await page.addInitScript((status) => {
+      const original = window.fetch;
+      let stalled = false;
+      window.fetch = async (input, options) => {
+        if (!stalled && String(input).endsWith("/settings")) {
+          stalled = true;
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(
+                  new TextEncoder().encode('{"storage_root":'),
+                );
+                options?.signal?.addEventListener(
+                  "abort",
+                  () => controller.error(options.signal?.reason),
+                  { once: true },
+                );
+              },
+            }),
+            { status, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return original(input, options);
+      };
+    }, status);
+    await fixture(page);
+    await page
+      .getByRole("link", { name: "Settings & usage", exact: true })
+      .click();
+    await expect(
+      page.getByText("Loading workspace settings…", { exact: true }),
+    ).toBeVisible();
+    await page.clock.fastForward(30_001);
+    const settings = page.locator(".settings-view");
+    await expect(settings.getByRole("alert")).toContainText(
+      "Loading took too long",
+    );
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    await expect(refresh).toBeEnabled();
+    await refresh.focus();
+    await refresh.press("Enter");
+    await expect(
+      page.getByRole("heading", { name: "Storage", exact: true }),
+    ).toBeVisible();
+    // A completed request's timer must not turn a later refresh into a failure.
+    await page.clock.fastForward(60_001);
+    await expect(settings.getByRole("alert")).toHaveCount(0);
+    await expect(refresh).toBeEnabled();
+  });
+}
+
+for (const operation of ["collection", "export"] as const) {
+  test(`request deadlines leave stalled ${operation} writes uncertain without resubmitting`, async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await fixture(page, [fixtureAsset("source")]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let writes = 0;
+    const endpoint =
+      operation === "collection"
+        ? "**/projects/p0/collections"
+        : "**/exports/synthetic-export/start";
+    await page.route(endpoint, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      writes++;
+      await gate;
+      await route.fulfill({ json: { id: "late-success" } }).catch(() => {});
+    });
+    await page.route("**/projects/p0/export-preview", (route) =>
+      route.fulfill({
+        json: {
+          id: "synthetic-export",
+          notice: "Synthetic preview",
+          entries: [],
+          estimated_bytes: 10,
+          output_folder: "/synthetic/export",
+        },
+      }),
+    );
+    try {
+      await page.locator(".workspace-project-row").first().click();
+      await page
+        .getByRole("tab", {
+          name: operation === "collection" ? "Collections" : "Exports",
+          exact: true,
+        })
+        .click();
+      await page
+        .getByRole("button", {
+          name: operation === "collection" ? "New collection" : "Worklog JSON",
+          exact: true,
+        })
+        .click();
+      const dialog = page.getByRole("dialog", {
+        name: operation === "collection" ? "New collection" : "Review export",
+      });
+      if (operation === "collection")
+        await dialog
+          .getByRole("textbox", { name: "Name", exact: true })
+          .fill("Retained draft");
+      const submit = dialog.getByRole("button", {
+        name: operation === "collection" ? "Create collection" : "Start export",
+        exact: true,
+      });
+      await submit.click();
+      await expect.poll(() => writes).toBe(1);
+      await page.clock.fastForward(30_001);
+      await expect(
+        dialog.getByRole("button", {
+          name: operation === "collection" ? "Creating…" : "Starting…",
+          exact: true,
+        }),
+      ).toBeDisabled();
+      await page.clock.fastForward(30_001);
+      await expect(dialog.getByRole("alert")).toContainText(
+        "may still have completed",
+      );
+      await expect(dialog.getByRole("alert")).toContainText(
+        "Check the current state before trying again",
+      );
+      await expect(submit).toBeEnabled();
+      if (operation === "collection")
+        await expect(
+          dialog.getByRole("textbox", { name: "Name", exact: true }),
+        ).toHaveValue("Retained draft");
+      release();
+      await page.clock.fastForward(60_001);
+      expect(writes).toBe(1);
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByRole("alert")).toBeVisible();
+    } finally {
+      release();
+    }
+  });
+}
+
 for (const failed of ["collections", "exports"] as const) {
   test(`project panels stay independent when ${failed} fails and another panel stalls`, async ({
     page,
