@@ -2275,6 +2275,130 @@ test("stopping waiting and active uploads preserves accepted files and frees the
 });
 
 for (const mobile of [false, true]) {
+  test(`workspace navigation works without route responses (${mobile ? "mobile" : "desktop"})`, async ({
+    page,
+  }) => {
+    if (mobile) await page.setViewportSize({ width: 390, height: 844 });
+    await fixture(page, [fixtureAsset("source")]);
+    await expect(page).toHaveURL(/\/app\?workspace=a$/);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Hold all further app route payloads, but let authenticated data reads finish.
+    await page.route(
+      (url) => url.pathname === "/app" || url.pathname === "/app.txt",
+      async (route) => {
+        await gate;
+        await route.continue().catch(() => {});
+      },
+    );
+    const navigate = async (name: string) => {
+      if (mobile)
+        await page.getByRole("button", { name: "Open navigation" }).click();
+      const link = page
+        .getByRole("navigation", { name: "Workspace navigation" })
+        .getByRole("link", { name, exact: true });
+      await link.focus();
+      await link.press("Enter");
+      if (mobile) await expect(page.getByRole("dialog")).toHaveCount(0);
+    };
+    try {
+      const project = page.locator(".workspace-project-row").first();
+      await project.focus();
+      await project.press("Enter");
+      await expect(page).toHaveURL(/\/app\?workspace=a&project=p0$/);
+      await expect(
+        page.getByRole("tab", { name: "Collections", exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: "Synthetic source", exact: true }),
+      ).toBeVisible();
+      await expect(page.locator(".workspace-content")).toBeFocused();
+      await navigate("Settings & usage");
+      await expect(
+        page.getByRole("heading", { name: "Storage", exact: true }),
+      ).toBeVisible();
+      await page.goBack();
+      await expect(page).toHaveURL(/project=p0$/);
+      await expect(
+        page.getByRole("tab", { name: "Library", exact: true }),
+      ).toBeVisible();
+      await page.goForward();
+      await expect(page).toHaveURL(/view=settings$/);
+      await navigate("Projects");
+      await page
+        .getByRole("navigation", { name: "Project pages" })
+        .getByRole("button", { name: "Next", exact: true })
+        .click();
+      await expect(page).toHaveURL(/workspace=a&page=1$/);
+      const last = page
+        .getByRole("link")
+        .filter({
+          has: page.getByRole("heading", { name: "Project 40", exact: true }),
+        });
+      await last.click();
+      await expect(page).toHaveURL(/workspace=a&project=p40&page=1$/);
+      await expect(
+        page.getByRole("heading", { name: "Project 40", exact: true }),
+      ).toBeVisible();
+      await page
+        .getByRole("button", { name: "All projects", exact: true })
+        .click();
+      await expect(page).toHaveURL(/workspace=a&page=1$/);
+      await expect(last).toBeVisible();
+      await page
+        .getByRole("link", { name: "RUSHES dashboard", exact: true })
+        .click();
+      await expect(page).toHaveURL(/workspace=a$/);
+      await expect(
+        page.getByRole("heading", { name: "Project 0", exact: true }),
+      ).toBeVisible();
+      await expect(page.locator(".workspace-content")).toBeFocused();
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+      if (mobile)
+        await page.screenshot({
+          path: test.info().outputPath("workspace-navigation-mobile.png"),
+        });
+    } finally {
+      release();
+    }
+  });
+}
+
+test("project links keep modified-click new-tab behavior", async ({
+  page,
+  context,
+}) => {
+  await fixture(page);
+  await expect(page).toHaveURL(/\/app\?workspace=a$/);
+  await context.route("**/app?workspace=a&project=p0", async (route) => {
+    if (!route.request().isNavigationRequest()) return route.continue();
+    await route.fulfill({
+      contentType: "text/html",
+      body: "<title>Synthetic project tab</title><h1>Project destination</h1>",
+    });
+  });
+  const popupPromise = context.waitForEvent("page");
+  await page
+    .locator(".workspace-project-row")
+    .first()
+    .click({ modifiers: ["ControlOrMeta"] });
+  const popup = await popupPromise;
+  try {
+    await expect(popup).toHaveURL(/workspace=a&project=p0$/);
+    await expect(popup).toHaveTitle("Synthetic project tab");
+    await expect(page).toHaveURL(/\/app\?workspace=a$/);
+  } finally {
+    await popup.close();
+  }
+});
+
+for (const mobile of [false, true]) {
   test(`workspace selection stays current with delayed navigation and data (${mobile ? "mobile" : "desktop"})`, async ({
     page,
   }) => {

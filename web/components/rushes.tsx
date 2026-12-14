@@ -5,6 +5,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type ComponentProps,
   type FormEvent,
 } from "react";
 import Link from "next/link";
@@ -52,6 +53,42 @@ export function workspaceHref(
   if (options.settings) params.set("view", "settings");
   if (options.page) params.set("page", String(options.page));
   return `/app?${params}`;
+}
+
+function navigateWorkspace(
+  href: string,
+  { replace = false, scroll = true } = {},
+) {
+  // Workspace views fetch their own data; another app route payload is unnecessary.
+  if (replace) window.history.replaceState(null, "", href);
+  else if (`${window.location.pathname}${window.location.search}` !== href)
+    window.history.pushState(null, "", href);
+  if (scroll) window.scrollTo(0, 0);
+}
+
+function followWorkspaceLink(
+  event: { preventDefault: () => void },
+  href: string,
+) {
+  if (href !== "/app" && !href.startsWith("/app?")) return;
+  event.preventDefault();
+  navigateWorkspace(href);
+}
+
+function WorkspaceLink({
+  href,
+  ...props
+}: Omit<ComponentProps<typeof Link>, "href" | "onNavigate"> & {
+  href: string;
+}) {
+  return (
+    <Link
+      {...props}
+      href={href}
+      prefetch={false}
+      onNavigate={(event) => followWorkspaceLink(event, href)}
+    />
+  );
 }
 
 export function WorkspaceLoading() {
@@ -180,7 +217,7 @@ export function Rushes() {
         ["linked", "cancelled", "link_failed"].includes(googleResult || "")
           ? `&google=${googleResult}`
           : "";
-      router.replace(destination + result, { scroll: false });
+      navigateWorkspace(destination + result, { replace: true, scroll: false });
     }
   }, [
     workspace,
@@ -209,7 +246,7 @@ export function Rushes() {
           const lastPage = Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1);
           if (lastPage) params.set("page", String(lastPage));
           else params.delete("page");
-          router.replace(`/app?${params}`, { scroll: false });
+          navigateWorkspace(`/app?${params}`, { replace: true, scroll: false });
           return;
         }
         setPageData({ ...data, key: pageKey });
@@ -346,7 +383,7 @@ export function Rushes() {
         });
         track("workspace_created");
         setWorkspaces((current) => [...current, created]);
-        router.push(workspaceHref(created.id));
+        navigateWorkspace(workspaceHref(created.id));
         setNotice("Workspace created. Add a project when you’re ready.");
       } else if (workspace) {
         const created = await api<Project>(
@@ -362,7 +399,7 @@ export function Rushes() {
         track("project_created");
         setProject({ ...created, workspaceId: workspace.id });
         setRevision((value) => value + 1);
-        router.push(workspaceHref(workspace.id, { project: created.id }));
+        navigateWorkspace(workspaceHref(workspace.id, { project: created.id }));
         setNotice("Project created. Add footage to get started.");
       }
       setDialog(null);
@@ -411,13 +448,7 @@ export function Rushes() {
           <select
             value={workspace?.id || ""}
             onChange={(event) => {
-              // Workspace data is client-loaded; do not wait for another app route payload.
-              window.history.pushState(
-                null,
-                "",
-                workspaceHref(event.target.value),
-              );
-              window.scrollTo(0, 0);
+              navigateWorkspace(workspaceHref(event.target.value));
               setMobileOpen(false);
             }}
             aria-label="Choose workspace"
@@ -435,7 +466,7 @@ export function Rushes() {
         className="workspace-nav"
         aria-label={accountOnly ? "Account navigation" : "Workspace navigation"}
       >
-        <Link
+        <WorkspaceLink
           href={homeHref}
           className={!projectId && !settingsOpen ? "active" : ""}
           aria-current={!projectId && !settingsOpen ? "page" : undefined}
@@ -443,9 +474,9 @@ export function Rushes() {
         >
           {accountOnly ? <Plus size={19} /> : <Layers3 size={19} />}
           {accountOnly ? "First project" : "Projects"}
-        </Link>
+        </WorkspaceLink>
         {(workspace || accountOnly) && (
-          <Link
+          <WorkspaceLink
             href={
               workspace
                 ? workspaceHref(workspace.id, { settings: true })
@@ -457,7 +488,7 @@ export function Rushes() {
           >
             <Settings2 size={19} />
             {accountOnly ? "Account settings" : "Settings & usage"}
-          </Link>
+          </WorkspaceLink>
         )}
       </nav>
       <div className="workspace-nav-bottom">
@@ -506,9 +537,11 @@ export function Rushes() {
             setProject(null);
             setPageData(null);
             setNotice("Workspace deleted. Your account is still active.");
-            router.replace(
-              remaining.length ? workspaceHref(remaining[0].id) : "/onboarding",
-            );
+            if (remaining.length)
+              navigateWorkspace(workspaceHref(remaining[0].id), {
+                replace: true,
+              });
+            else router.replace("/onboarding");
           }}
         />
       )}
@@ -516,6 +549,7 @@ export function Rushes() {
         <Brand
           href={homeHref}
           label={accountOnly ? "RUSHES first project" : "RUSHES dashboard"}
+          onNavigate={(event) => followWorkspaceLink(event, homeHref)}
         />
         <div className="workspace-header-context">
           {workspace?.name || (accountOnly ? "Your account" : "Your workspace")}
@@ -598,7 +632,9 @@ export function Rushes() {
             <SettingsView
               key={workspace.id}
               workspace={workspace}
-              onManageFootage={() => router.push(workspaceHref(workspace.id))}
+              onManageFootage={() =>
+                navigateWorkspace(workspaceHref(workspace.id))
+              }
               onDeleteWorkspace={() =>
                 setDeleteTarget({
                   kind: "workspace",
@@ -619,10 +655,12 @@ export function Rushes() {
                   setNotice(
                     "Project deleted. Its uploaded footage and exports have been removed.",
                   );
-                  router.replace(workspaceHref(workspace.id));
+                  navigateWorkspace(workspaceHref(workspace.id), {
+                    replace: true,
+                  });
                 }}
                 onBack={() =>
-                  router.push(
+                  navigateWorkspace(
                     workspaceHref(workspace.id, { page: projectPage }),
                   )
                 }
@@ -634,12 +672,12 @@ export function Rushes() {
                 ) : (
                   <>
                     <h1>Project unavailable</h1>
-                    <Link
+                    <WorkspaceLink
                       className="secondary"
                       href={workspaceHref(workspace.id)}
                     >
                       Back to Projects
-                    </Link>
+                    </WorkspaceLink>
                   </>
                 )}
               </section>
@@ -698,7 +736,7 @@ export function Rushes() {
                     <span>Created</span>
                   </div>
                   {projects.map((item) => (
-                    <Link
+                    <WorkspaceLink
                       className="workspace-project-row"
                       href={workspaceHref(workspace.id, {
                         project: item.id,
@@ -720,7 +758,7 @@ export function Rushes() {
                         )}
                       </time>
                       <ArrowRight size={19} />
-                    </Link>
+                    </WorkspaceLink>
                   ))}
                 </section>
               ) : (
@@ -743,7 +781,7 @@ export function Rushes() {
                     className="secondary"
                     disabled={projectPage === 0 || projectsLoading}
                     onClick={() =>
-                      router.push(
+                      navigateWorkspace(
                         workspaceHref(workspace.id, { page: projectPage - 1 }),
                       )
                     }
@@ -762,7 +800,7 @@ export function Rushes() {
                       projectsLoading
                     }
                     onClick={() =>
-                      router.push(
+                      navigateWorkspace(
                         workspaceHref(workspace.id, { page: projectPage + 1 }),
                       )
                     }

@@ -162,6 +162,15 @@ Back/Forward history. Delayed reads from a previous workspace cannot replace the
 current workspace's data. Keyboard focus moves to the current workspace content.
 The server continues to authenticate and authorize every workspace API request.
 
+Within the loaded app, project links, project paging, Settings, return controls,
+and the dashboard logo update workspace views without waiting for another app
+route download. Successful creation and deletion use the same navigation; URL
+normalization and invalid-page correction replace history rather than adding a
+new entry. Back/Forward, direct links, keyboard focus, modified-click new tabs,
+and mobile menu dismissal remain usable. Links outside the workspace still use
+normal page navigation. Data reads remain authenticated and can fail independently
+with the existing recovery controls; navigation starts no processing.
+
 ## Request deadline acceptance policy
 
 The browser's JSON API helper stops waiting after 30 seconds for reads and 60
