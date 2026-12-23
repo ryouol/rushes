@@ -2301,7 +2301,7 @@ test("upload inactivity follows advancing bytes and ignores late events after co
         buffer: Buffer.from("Synthetic upload bytes"),
       })),
     );
-  const event = (name: string, kind: "progress" | "load", loaded = 0) =>
+  const event = (name: string, kind: "progress" | "sent" | "load", loaded = 0) =>
     page.evaluate(
       ({ name, kind, loaded }) => {
         const { requests } = (
@@ -2320,6 +2320,7 @@ test("upload inactivity follows advancing bytes and ignores late events after co
           );
         else {
           request.upload.dispatchEvent(new ProgressEvent("load"));
+          if (kind === "sent") return;
           Object.defineProperties(request, {
             status: { value: 202 },
             responseText: { value: '{"state":"queued"}' },
@@ -2354,6 +2355,10 @@ test("upload inactivity follows advancing bytes and ignores late events after co
   await page.clock.fastForward(20_000);
   await event("moving.mp4", "progress", 30);
   await page.clock.fastForward(40_000);
+  await expect(moving).toContainText("Uploading");
+  await event("moving.mp4", "sent");
+  // The acknowledgement gets its own wait after a long progressing transfer.
+  await page.clock.fastForward(59_000);
   await expect(moving).toContainText("Uploading");
   await event("moving.mp4", "load");
   await expect(page.locator(".upload-list > [role=status]")).toHaveText(
