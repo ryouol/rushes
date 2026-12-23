@@ -2144,6 +2144,242 @@ test("upload lanes keep moving while library refresh stalls without retrying rej
   }
 });
 
+test("stalled upload responses release lanes, preserve accepted files, and allow reselection", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  await fixture(page);
+  await page.locator(".workspace-project-row").first().click();
+  await page
+    .getByRole("button", { name: "Import footage", exact: true })
+    .first()
+    .click();
+  const uploads: string[] = [];
+  const aborted: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  page.on("requestfailed", (request) => {
+    if (request.url().includes("/upload?"))
+      aborted.push(new URL(request.url()).searchParams.get("filename")!);
+  });
+  await page.route("**/upload?**", async (route) => {
+    const name = new URL(route.request().url()).searchParams.get("filename")!;
+    uploads.push(name);
+    if (name.startsWith("stalled")) await gate;
+    await route
+      .fulfill({ status: 202, json: { asset_id: name, state: "queued" } })
+      .catch(() => {});
+  });
+  const choose = (names: string[]) =>
+    page
+      .locator("input[type=file]")
+      .first()
+      .setInputFiles(
+        names.map((name) => ({
+          name,
+          mimeType: "video/mp4",
+          buffer: Buffer.from("Synthetic upload bytes"),
+        })),
+      );
+  try {
+    await choose([
+      "stalled-one.mp4",
+      "accepted.mp4",
+      "stalled-two.mp4",
+      "waiting.mp4",
+    ]);
+    await expect.poll(() => uploads.length).toBe(3);
+    await expect(
+      page.getByRole("group", { name: "accepted.mp4 upload", exact: true }),
+    ).toContainText("Queued for processing");
+    const row = page.getByRole("group", {
+      name: "stalled-one.mp4 upload",
+      exact: true,
+    });
+    await row
+      .getByRole("button", { name: "Stop upload stalled-one.mp4", exact: true })
+      .focus();
+    await page.clock.fastForward(60_001);
+    await expect(page.locator(".upload-list > [role=status]")).toHaveText(
+      "Uploads finished. 2 of 4 files queued for processing.",
+    );
+    await expect(row).toContainText("check footage before reselecting");
+    await expect(row).toContainText(
+      "No upload progress or server confirmation for 60 seconds",
+    );
+    await expect(row).toBeFocused();
+    await expect
+      .poll(() => aborted.slice().sort())
+      .toEqual(["stalled-one.mp4", "stalled-two.mp4"]);
+    await expect(
+      page.getByRole("button", { name: "Choose videos" }),
+    ).toBeEnabled();
+    expect(
+      await page.evaluate(
+        () =>
+          !window.dispatchEvent(
+            new Event("beforeunload", { cancelable: true }),
+          ),
+      ),
+    ).toBe(false);
+    expect(
+      await page
+        .getByRole("dialog")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    await page.screenshot({
+      path: test.info().outputPath("upload-inactivity-mobile.png"),
+    });
+    release();
+    await expect(row).toContainText("check footage before reselecting");
+    await choose(["replacement.mp4"]);
+    await expect(page.locator(".upload-list > [role=status]")).toHaveText(
+      "Uploads finished. 1 of 1 files queued for processing.",
+    );
+    expect(uploads.slice().sort()).toEqual([
+      "accepted.mp4",
+      "replacement.mp4",
+      "stalled-one.mp4",
+      "stalled-two.mp4",
+      "waiting.mp4",
+    ]);
+  } finally {
+    release();
+  }
+});
+
+test("upload inactivity follows advancing bytes and ignores late events after completion", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    // Drive transport events independently of wall-clock network speed. No upload
+    // leaves the browser; all other API reads still use the synthetic routes.
+    const requests: Record<string, XMLHttpRequest> = {};
+    const aborted: string[] = [];
+    const sent: string[] = [];
+    const send = XMLHttpRequest.prototype.send;
+    const abort = XMLHttpRequest.prototype.abort;
+    const open = XMLHttpRequest.prototype.open;
+    const names = new WeakMap<XMLHttpRequest, string>();
+    XMLHttpRequest.prototype.open = function (method, url) {
+      const parsed = new URL(String(url), location.href);
+      if (parsed.pathname.endsWith("/upload"))
+        names.set(this, parsed.searchParams.get("filename")!);
+      open.call(this, method, url, true);
+    };
+    XMLHttpRequest.prototype.send = function (body) {
+      const name = names.get(this);
+      if (!name) return send.call(this, body);
+      sent.push(name);
+      requests[name] = this;
+    };
+    XMLHttpRequest.prototype.abort = function () {
+      const name = names.get(this);
+      if (!name) return abort.call(this);
+      aborted.push(name);
+      this.dispatchEvent(new ProgressEvent("abort"));
+    };
+    Object.assign(window, { syntheticUploads: { requests, aborted, sent } });
+  });
+  await fixture(page);
+  await page.locator(".workspace-project-row").first().click();
+  await page
+    .getByRole("button", { name: "Import footage", exact: true })
+    .first()
+    .click();
+  await page
+    .locator("input[type=file]")
+    .first()
+    .setInputFiles(
+      ["moving.mp4", "stalled.mp4"].map((name) => ({
+        name,
+        mimeType: "video/mp4",
+        buffer: Buffer.from("Synthetic upload bytes"),
+      })),
+    );
+  const event = (name: string, kind: "progress" | "sent" | "load", loaded = 0) =>
+    page.evaluate(
+      ({ name, kind, loaded }) => {
+        const { requests } = (
+          window as unknown as {
+            syntheticUploads: { requests: Record<string, XMLHttpRequest> };
+          }
+        ).syntheticUploads;
+        const request = requests[name];
+        if (kind === "progress")
+          request.upload.dispatchEvent(
+            new ProgressEvent("progress", {
+              loaded,
+              total: 100,
+              lengthComputable: false,
+            }),
+          );
+        else {
+          request.upload.dispatchEvent(new ProgressEvent("load"));
+          if (kind === "sent") return;
+          Object.defineProperties(request, {
+            status: { value: 202 },
+            responseText: { value: '{"state":"queued"}' },
+          });
+          request.dispatchEvent(new ProgressEvent("load"));
+        }
+      },
+      { name, kind, loaded },
+    );
+  await expect(
+    page.getByRole("button", { name: "Stop upload moving.mp4", exact: true }),
+  ).toBeVisible();
+  await event("moving.mp4", "progress", 10);
+  await event("stalled.mp4", "progress", 10);
+  await page.clock.fastForward(40_000);
+  await event("moving.mp4", "progress", 20);
+  await event("stalled.mp4", "progress", 10); // A duplicate event is not progress.
+  await page.clock.fastForward(20_001);
+  const stalled = page.getByRole("group", {
+    name: "stalled.mp4 upload",
+    exact: true,
+  });
+  const moving = page.getByRole("group", {
+    name: "moving.mp4 upload",
+    exact: true,
+  });
+  await expect(stalled).toContainText("check footage before reselecting");
+  await expect(moving).toContainText("Uploading");
+  await event("stalled.mp4", "progress", 90);
+  await event("stalled.mp4", "load");
+  await expect(stalled).toContainText("check footage before reselecting");
+  await page.clock.fastForward(20_000);
+  await event("moving.mp4", "progress", 30);
+  await page.clock.fastForward(40_000);
+  await expect(moving).toContainText("Uploading");
+  await event("moving.mp4", "sent");
+  // The acknowledgement gets its own wait after a long progressing transfer.
+  await page.clock.fastForward(59_000);
+  await expect(moving).toContainText("Uploading");
+  await event("moving.mp4", "load");
+  await expect(page.locator(".upload-list > [role=status]")).toHaveText(
+    "Uploads finished. 1 of 2 files queued for processing.",
+  );
+  await page.clock.fastForward(60_001);
+  await expect(moving).toContainText("Queued for processing");
+  const transport = await page.evaluate(() => {
+    const { sent, aborted } = (
+      window as unknown as {
+        syntheticUploads: { sent: string[]; aborted: string[] };
+      }
+    ).syntheticUploads;
+    return { sent, aborted };
+  });
+  expect(transport).toEqual({
+    sent: ["moving.mp4", "stalled.mp4"],
+    aborted: ["stalled.mp4"],
+  });
+});
+
 test("stopping waiting and active uploads preserves accepted files and frees the queue", async ({
   page,
 }) => {

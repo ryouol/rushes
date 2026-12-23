@@ -130,6 +130,17 @@ UI directs users to check footage before reselecting it. Stop does not undo an
 accepted import or cancel its processing. The final active transfer settling,
 including being stopped, releases the batch controls and navigation warning.
 
+Each active upload has a 60-second inactivity deadline. Advancing uploaded bytes
+reset it, including when the total size is unknown; duplicate progress events do
+not. Completing the transfer starts a separate 60-second wait for the server's
+response. Progressing transfers have no new total-duration limit. On expiry, abort
+the browser request, release its queue lane, and explain that the server may have
+accepted the file: check footage before reselecting it. Never automatically retry
+or overwrite accepted results with late events. Completed, failed, and stopped
+requests clear their timers. Keyboard focus remains on the upload result when its
+Stop button disappears. Browser suspension can delay timer execution. This is
+bounded waiting, not resumable transfer or a guarantee that server work stopped.
+
 ## Category browsing acceptance policy
 
 The category browser must reach categories beyond the summary's first 100 and

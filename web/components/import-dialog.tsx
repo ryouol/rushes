@@ -5,6 +5,8 @@ import { api, apiErrorMessage } from "@/lib/api";
 import { storageSize } from "@/lib/format";
 import { Dialog } from "@/components/dialog";
 
+const UPLOAD_INACTIVITY_MS = 60_000;
+
 export function ImportDialog({
   open,
   onOpenChange,
@@ -158,22 +160,56 @@ export function ImportDialog({
           );
           request.setRequestHeader("Content-Type", "application/octet-stream");
           let settled = false;
+          let timer: number | undefined;
+          let uploaded = 0;
+          let uploadComplete = false;
           const finish = (percent: number, state: string) => {
             if (settled) return;
             settled = true;
+            window.clearTimeout(timer);
             uploadStops.current.delete(index);
+            // Keep keyboard focus when an automatic result removes its Stop button.
+            if (!disposed.current) {
+              const row = document
+                .getElementById(`${progressId}-${index}`)
+                ?.closest<HTMLElement>(".upload-row");
+              if (row?.contains(document.activeElement)) row.focus();
+            }
             update(index, percent, state, false);
             resolve();
           };
-          request.upload.onprogress = (event) => {
-            if (!settled)
-              update(
-                index,
-                event.lengthComputable
-                  ? Math.round((event.loaded / event.total) * 100)
-                  : 0,
-                "Uploading",
+          const resetDeadline = () => {
+            if (settled) return;
+            window.clearTimeout(timer);
+            timer = window.setTimeout(() => {
+              // Settle before abort emits its own event; acceptance is still uncertain.
+              finish(
+                0,
+                "No upload progress or server confirmation for 60 seconds; check footage before reselecting. The server may have accepted this file.",
               );
+              request.abort();
+            }, UPLOAD_INACTIVITY_MS);
+          };
+          request.upload.onprogress = (event) => {
+            if (settled || uploadComplete) return;
+            // Duplicate progress events must not keep a stalled transfer alive.
+            if (event.loaded > uploaded) {
+              uploaded = event.loaded;
+              resetDeadline();
+            }
+            update(
+              index,
+              event.lengthComputable
+                ? Math.round((event.loaded / event.total) * 100)
+                : 0,
+              "Uploading",
+            );
+          };
+          request.upload.onload = () => {
+            if (settled || uploadComplete) return;
+            uploadComplete = true;
+            // Sending the bytes is not confirmation that the server accepted the file.
+            resetDeadline();
           };
           request.onload = () => {
             let detail = "Upload failed; reselect this file";
@@ -202,7 +238,12 @@ export function ImportDialog({
             finish(0, "Upload stopped; check footage before reselecting.");
           });
           update(index, 0, "Uploading");
-          request.send(file);
+          resetDeadline();
+          try {
+            request.send(file);
+          } catch {
+            finish(0, "Upload could not start; reselect this file.");
+          }
         });
         // Refreshing the library must not hold a transfer lane or the batch open.
         // The upload response above is authoritative, even if this read stalls.
